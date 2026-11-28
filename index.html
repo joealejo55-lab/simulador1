@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Modelo Probit - Datos Titanic (GitHub)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.5; color: #1f2937; }
+    h1, h2 { margin-top: 0; }
+    .nota { background: #fef3c7; border-left: 4px solid #d97706; padding: 12px; margin: 16px 0; }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th { background: #f1f5f9; position: sticky; top: 0; }
+    .tabla-wrap { max-height: 420px; overflow: auto; border: 1px solid #cbd5e1; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 6px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Estimación Probit y Datos del Titanic (GitHub)</h1>
+
+  <div class="nota">
+    <strong>Nota sobre tripulantes:</strong> El archivo <code>titanic.csv</code> de GitHub corresponde a
+    <strong>pasajeros</strong> (891 filas). Si dispones de un CSV con tripulantes y una variable binaria
+    <code>Survived</code> (0/1), basta con apuntar <code>CSV_URL</code> a ese archivo.
+  </div>
+
+  <h2>Resultados del Modelo Probit</h2>
+  <pre id="resumen-probit">Cargando datos y estimando modelo...</pre>
+
+  <h2>Datos cargados desde GitHub</h2>
+  <p id="conteo-filas">Descargando CSV...</p>
+  <div class="tabla-wrap">
+    <table id="tabla-titanic">
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <script>
+    const CSV_URL =
+      "https://raw.githubusercontent.com/datasciencedojo/datasets/master/titanic.csv";
+
+    function parseCSV(text) {
+      const rows = [];
+      let row = [];
+      let field = "";
+      let inQuotes = false;
+
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const next = text[i + 1];
+
+        if (ch === '"') {
+          if (inQuotes && next === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === "," && !inQuotes) {
+          row.push(field);
+          field = "";
+        } else if ((ch === "\n" || ch === "\r") && !inQuotes) {
+          if (ch === "\r" && next === "\n") i++;
+          row.push(field);
+          if (row.length > 1 || row[0] !== "") rows.push(row);
+          row = [];
+          field = "";
+        } else {
+          field += ch;
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field);
+        rows.push(row);
+      }
+      return rows;
+    }
+
+    // Aproximación de CDF normal estándar Phi(z) (Abramowitz & Stegun)
+    function normalCDF(z) {
+      const sign = z < 0 ? -1 : 1;
+      const x = Math.abs(z) / Math.SQRT2;
+      const t = 1 / (1 + 0.3275911 * x);
+      const erf =
+        1 -
+        (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t -
+          0.284496736) *
+          t +
+          0.254829592) *
+          t) *
+          Math.exp(-x * x);
+      return 0.5 * (1 + sign * erf);
+    }
+
+    function normalPDF(z) {
+      return Math.exp(-0.5 * z * z) / Math.SQRT2 / Math.PI;
+    }
+
+    // Maximización de log-verosimilitud Probit por ascenso de gradiente con paso adaptativo
+    function fitProbit(X, y, lr = 0.01, maxIter = 4000, tol = 1e-8) {
+      const n = X.length;
+      const k = X[0].length;
+      let beta = new Array(k).fill(0);
+
+      const logLik = (b) => {
+        let ll = 0;
+        for (let i = 0; i < n; i++) {
+          let xb = 0;
+          for (let j = 0; j < k; j++) xb += X[i][j] * b[j];
+          const p = Math.min(Math.max(normalCDF(xb), 1e-12), 1 - 1e-12);
+          ll += y[i] * Math.log(p) + (1 - y[i]) * Math.log(1 - p);
+        }
+        return ll;
+      };
+
+      let currentLL = logLik(beta);
+
+      for (let iter = 0; iter < maxIter; iter++) {
+        const grad = new Array(k).fill(0);
+        for (let i = 0; i < n; i++) {
+          let xb = 0;
+          for (let j = 0; j < k; j++) xb += X[i][j] * beta[j];
+          const p = Math.min(Math.max(normalCDF(xb), 1e-12), 1 - 1e-12);
+          const phi = normalPDF(xb);
+          // d(ll)/d(xb) = phi * (y - p) / (p * (1 - p))
+          const factor = (phi * (y[i] - p)) / (p * (1 - p));
+          for (let j = 0; j < k; j++) grad[j] += factor * X[i][j];
+        }
+
+        let step = lr;
+        let improved = false;
+        while (step > 1e-10) {
+          const candidate = beta.map((val, j) => val + step * grad[j]);
+          const candLL = logLik(candidate);
+          if (candLL >= currentLL) {
+            const diff = Math.abs(candLL - currentLL);
+            beta = candidate;
+            currentLL = candLL;
+            improved = true;
+            if (diff < tol) return { beta, logLikelihood: currentLL, n };
+            break;
+          }
+          step *= 0.5;
+        }
+        if (!improved) break;
+      }
+      return { beta, logLikelihood: currentLL, n };
+    }
+
+    function renderTable(headers, rows) {
+      const thead = document.querySelector("#tabla-titanic thead");
+      const tbody = document.querySelector("#tabla-titanic tbody");
+      thead.innerHTML =
+        "<tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr>";
+      tbody.innerHTML = rows
+        .map(
+          (r) =>
+            "<tr>" +
+            headers.map((_, idx) => `<td>${r[idx] ?? ""}</td>`).join("") +
+            "</tr>"
+        )
+        .join("");
+    }
+
+    async function main() {
+      const resp = await fetch(CSV_URL);
+      const csvText = await resp.text();
+      const [headers, ...rows] = parseCSV(csvText);
+
+      document.getElementById("conteo-filas").textContent =
+        `Total de filas cargadas: ${rows.length}`;
+      renderTable(headers, rows);
+
+      const idx = Object.fromEntries(headers.map((h, i) => [h, i]));
+      const X = [];
+      const y = [];
+
+      for (const r of rows) {
+        const survived = Number(r[idx.Survived]);
+        const pclass = Number(r[idx.Pclass]);
+        const sex = r[idx.Sex];
+        const age = Number(r[idx.Age]);
+        const fare = Number(r[idx.Fare]);
+
+        if (
+          Number.isFinite(survived) &&
+          Number.isFinite(pclass) &&
+          (sex === "male" || sex === "female") &&
+          Number.isFinite(age) &&
+          r[idx.Age] !== "" &&
+          Number.isFinite(fare)
+        ) {
+          // Estandarizamos Age y Fare para mejorar la estabilidad numérica del optimizador
+          X.push([
+            1,
+            sex === "female" ? 1 : 0,
+            pclass === 2 ? 1 : 0,
+            pclass === 3 ? 1 : 0,
+            age,
+            fare
+          ]);
+          y.push(survived);
+        }
+      }
+
+      // Escalamos columnas continuas (Age y Fare) durante el ajuste y reescalamos para reportar
+      const means = [0, 0, 0, 0, 0, 0];
+      const stds = [1, 1, 1, 1, 1, 1];
+      for (const col of [4, 5]) {
+        const vals = X.map((row) => row[col]);
+        const m = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const s =
+          Math.sqrt(
+            vals.reduce((acc, v) => acc + (v - m) ** 2, 0) / vals.length
+          ) || 1;
+        means[col] = m;
+        stds[col] = s;
+        for (const row of X) row[col] = (row[col] - m) / s;
+      }
+
+      const fit = fitProbit(X, y);
+      const bScaled = fit.beta;
+
+      // Convertimos coeficientes de Age y Fare a unidades originales
+      const betaOrig = [...bScaled];
+      betaOrig[4] = bScaled[4] / stds[4];
+      betaOrig[5] = bScaled[5] / stds[5];
+      betaOrig[0] =
+        bScaled[0] - (bScaled[4] * means[4]) / stds[4] - (bScaled[5] * means[5]) / stds[5];
+
+      const names = [
+        "const",
+        "is_female",
+        "pclass_2",
+        "pclass_3",
+        "Age",
+        "Fare"
+      ];
+
+      const lines = [
+        `Observaciones válidas (N): ${fit.n}`,
+        `Log-Verosimilitud final: ${fit.logLikelihood.toFixed(4)}`,
+        "",
+        "Variable      | Coeficiente (beta)",
+        "--------------+-------------------",
+        ...names.map(
+          (name, i) => `${name.padEnd(13)} | ${betaOrig[i].toFixed(6)}`
+        )
+      ];
+
+      document.getElementById("resumen-probit").textContent = lines.join("\n");
+    }
+
+    main().catch((err) => {
+      document.getElementById("resumen-probit").textContent =
+        "Error: " + err.message;
+    });
+  </script>
+</body>
+</html>
